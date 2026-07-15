@@ -1,0 +1,6 @@
+{
+  "name": "portfolio-nadthawat",
+  "description": "A premium, fully customisable portfolio website inspired by Krisada's design, featuring live browser editing and optional Google Drive persistence.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
