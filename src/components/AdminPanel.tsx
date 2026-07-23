@@ -6,8 +6,15 @@ import {
   Plus, Trash2, ArrowRight, ShieldAlert, Star, Link, FileText,
   GraduationCap, Award, Compass, Eye, EyeOff, BarChart3, AlertCircle,
   LogOut, Lock, AlignJustify, Landmark, Calendar, Image as ImageIcon,
-  CheckCircle2, Layers, Trophy
+  CheckCircle2, Layers, Trophy, Database, Flame
 } from 'lucide-react';
+import { 
+  getFirebaseConfig, 
+  saveCustomFirebaseConfig, 
+  isFirebaseConfigured, 
+  FirebaseConfig,
+  loadPortfolioFromFirestore
+} from '../lib/firebase';
 import { 
   PATeacherData, PAIndicator, Evidence, TeacherProfile, 
   ChallengeProposal, EducationItem, AwardItem, CustomSection, 
@@ -18,7 +25,7 @@ interface AdminPanelProps {
   data: PATeacherData;
   isOpen: boolean;
   onClose: () => void;
-  onSave: (newData: PATeacherData) => void;
+  onSave: (newData: PATeacherData) => Promise<{ success: boolean; error?: string }>;
   onReset: () => void;
   onExport: () => void;
   onImport: (file: File) => void;
@@ -30,7 +37,7 @@ interface AdminPanelProps {
   onDisconnectGDrive: () => void;
 }
 
-type TabType = 'gdrive' | 'profile' | 'dimensions' | 'challenge' | 'awards' | 'custom-sections' | 'graphs' | 'nav' | 'backup';
+type TabType = 'firebase' | 'gdrive' | 'profile' | 'dimensions' | 'challenge' | 'awards' | 'custom-sections' | 'graphs' | 'nav' | 'backup';
 
 export default function AdminPanel({
   data,
@@ -53,6 +60,7 @@ export default function AdminPanel({
   const [loginError, setLoginError] = useState(false);
 
   const [activeTab, setActiveTab] = useState<TabType>('profile');
+  const [isSaving, setIsSaving] = useState(false);
   
   // Initialize edited data with safe fallback structures
   const [editedData, setEditedData] = useState<PATeacherData>(() => {
@@ -82,6 +90,60 @@ export default function AdminPanel({
 
   const [clientIdInput, setClientIdInput] = useState(gdriveClientId || '');
   const [showGuide, setShowGuide] = useState(false);
+
+  // Firebase state & handlers
+  const [firebaseInputs, setFirebaseInputs] = useState<FirebaseConfig>(() => {
+    const existing = getFirebaseConfig();
+    return existing || {
+      apiKey: '',
+      authDomain: '',
+      projectId: '',
+      storageBucket: '',
+      messagingSenderId: '',
+      appId: ''
+    };
+  });
+  const [firebaseStatusMsg, setFirebaseStatusMsg] = useState<{ type: 'success' | 'error' | 'info'; text: string } | null>(null);
+  const [isTestingFirebase, setIsTestingFirebase] = useState(false);
+
+  const handleSaveFirebaseConfig = () => {
+    if (!firebaseInputs.apiKey || !firebaseInputs.projectId) {
+      setFirebaseStatusMsg({ type: 'error', text: 'กรุณากรอก API Key และ Project ID เป็นอย่างน้อย' });
+      return;
+    }
+    saveCustomFirebaseConfig(firebaseInputs);
+    setFirebaseStatusMsg({ type: 'success', text: 'บันทึกการตั้งค่า Firebase เรียบร้อยแล้ว! ระบบจะเริ่มโหลดและบันทึกข้อมูลผ่าน Firebase Cloud Firestore' });
+  };
+
+  const handleClearFirebaseConfig = () => {
+    saveCustomFirebaseConfig(null);
+    setFirebaseInputs({
+      apiKey: '',
+      authDomain: '',
+      projectId: '',
+      storageBucket: '',
+      messagingSenderId: '',
+      appId: ''
+    });
+    setFirebaseStatusMsg({ type: 'info', text: 'ลบการตั้งค่า Firebase แล้ว ระบบจะกลับไปใช้ฐานข้อมูลของเซิร์ฟเวอร์' });
+  };
+
+  const handleTestFirebaseConnection = async () => {
+    setIsTestingFirebase(true);
+    setFirebaseStatusMsg(null);
+    try {
+      const data = await loadPortfolioFromFirestore();
+      if (data) {
+        setFirebaseStatusMsg({ type: 'success', text: 'เชื่อมต่อ Firebase Firestore สำเร็จ! พบข้อมูลพอร์ตโฟลิโอในระบบ' });
+      } else {
+        setFirebaseStatusMsg({ type: 'info', text: 'เชื่อมต่อ Firebase Firestore ได้เรียบร้อย (พร้อมสำหรับการบันทึกข้อมูลครั้งแรก)' });
+      }
+    } catch (err: any) {
+      setFirebaseStatusMsg({ type: 'error', text: `การเชื่อมต่อล้มเหลว: ${err.message || 'ตรวจสอบ API Key หรือ Security Rules ของ Firestore'}` });
+    } finally {
+      setIsTestingFirebase(false);
+    }
+  };
 
   // Sync state if prop changes
   React.useEffect(() => {
@@ -118,6 +180,7 @@ export default function AdminPanel({
     if (passwordInput === correctPassword) {
       setIsVerified(true);
       sessionStorage.setItem('admin_portfolio_verified', 'true');
+      sessionStorage.setItem('admin_portfolio_password', passwordInput);
       setLoginError(false);
     } else {
       setLoginError(true);
@@ -128,12 +191,25 @@ export default function AdminPanel({
   const handleLogout = () => {
     setIsVerified(false);
     sessionStorage.removeItem('admin_portfolio_verified');
+    sessionStorage.removeItem('admin_portfolio_password');
     setPasswordInput('');
   };
 
-  const handleSaveData = () => {
-    onSave(editedData);
-    alert("บันทึกข้อมูลสำเร็จ! ระบบจะทำการซิงก์ข้อมูลไปที่หน้าแสดงผลทันที");
+  const handleSaveData = async () => {
+    setIsSaving(true);
+    try {
+      const res = await onSave(editedData);
+      if (res.success) {
+        alert("🎉 บันทึกข้อมูลเรียบร้อยแล้ว! ระบบทำการอัปเดตข้อมูลและซิงก์ไปยังหน้าแสดงผลเรียบร้อยแล้ว");
+      } else {
+        alert(`❌ บันทึกข้อมูลไม่สำเร็จ: ${res.error || "เกิดข้อผิดพลาดในการบันทึก"}`);
+      }
+    } catch (err) {
+      console.error("Save error:", err);
+      alert("❌ เกิดข้อผิดพลาดที่ไม่คาดคิดขณะทำการบันทึกข้อมูล");
+    } finally {
+      setIsSaving(false);
+    }
   };
 
   const handleResetData = () => {
@@ -596,10 +672,15 @@ export default function AdminPanel({
               <div className="flex items-center gap-2">
                 <button
                   onClick={handleSaveData}
-                  className="px-4 py-2 bg-gradient-to-r from-emerald-500 to-teal-600 hover:opacity-90 text-slate-950 text-xs font-black rounded-xl shadow-md active:scale-95 transition-all flex items-center gap-1.5 cursor-pointer"
+                  disabled={isSaving}
+                  className={`px-4 py-2 bg-gradient-to-r from-emerald-500 to-teal-600 hover:opacity-90 text-slate-950 text-xs font-black rounded-xl shadow-md active:scale-95 transition-all flex items-center gap-1.5 cursor-pointer ${isSaving ? 'opacity-50 cursor-not-allowed' : ''}`}
                 >
-                  <Save className="w-3.5 h-3.5" />
-                  บันทึกข้อมูล
+                  {isSaving ? (
+                    <span className="w-3.5 h-3.5 border-2 border-slate-950 border-t-transparent rounded-full animate-spin" />
+                  ) : (
+                    <Save className="w-3.5 h-3.5" />
+                  )}
+                  {isSaving ? 'กำลังบันทึก...' : 'บันทึกข้อมูล'}
                 </button>
                 
                 <button
@@ -635,7 +716,8 @@ export default function AdminPanel({
                   { id: 'custom-sections', label: 'เพิ่ม/ลบ หัวข้อเนื้อหา', icon: <Layers className="w-4 h-4" /> },
                   { id: 'graphs', label: 'จัดการกราฟตัวเลข', icon: <BarChart3 className="w-4 h-4" /> },
                   { id: 'nav', label: 'จัดการเมนูนำทาง (Nav)', icon: <AlignJustify className="w-4 h-4" /> },
-                  { id: 'gdrive', label: 'เชื่อมต่อ Google Drive', icon: <Cloud className="w-4 h-4" /> },
+                  { id: 'gdrive', label: 'วิธีที่ 2: เซิร์ฟเวอร์ + Google Drive', icon: <Cloud className="w-4 h-4 text-emerald-400" /> },
+                  { id: 'firebase', label: 'วิธีที่ 1: Firebase Firestore', icon: <Flame className="w-4 h-4 text-amber-400" /> },
                   { id: 'backup', label: 'รหัสผ่าน & สำรองข้อมูล', icon: <Key className="w-4 h-4" /> },
                 ].map((tab) => (
                   <button
@@ -656,6 +738,184 @@ export default function AdminPanel({
               {/* Main Content Fields Editor Workspace */}
               <div className="flex-1 overflow-y-auto p-4 sm:p-6 space-y-6">
                 
+                {/* 2.0 Tab FIREBASE CLOUD FIRESTORE */}
+                {activeTab === 'firebase' && (
+                  <div className="space-y-6">
+                    <div className="border-b border-slate-800 pb-4 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+                      <div>
+                        <div className="flex items-center gap-2">
+                          <Flame className="w-5 h-5 text-amber-500" />
+                          <h3 className="text-base font-black text-white">Firebase Cloud Firestore</h3>
+                        </div>
+                        <p className="text-xs text-slate-400 mt-1">
+                          จัดเก็บข้อมูลพอร์ตโฟลิโอบนคลาวด์ถาวร พร้อมระบบ Real-time Sync แสดงผลทันทีโดยไม่ต้องรีเฟรชหน้าเว็บ
+                        </p>
+                      </div>
+
+                      {/* Connection status badge */}
+                      <div className="flex items-center">
+                        {isFirebaseConfigured() ? (
+                          <span className="px-3 py-1.5 bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 text-xs font-bold rounded-xl flex items-center gap-1.5">
+                            <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                            Firestore พร้อมใช้งาน
+                          </span>
+                        ) : (
+                          <span className="px-3 py-1.5 bg-amber-500/10 border border-amber-500/20 text-amber-400 text-xs font-bold rounded-xl flex items-center gap-1.5">
+                            <AlertCircle className="w-3.5 h-3.5" />
+                            ใช้อยู่กับ Server Storage
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Status Message Alert */}
+                    {firebaseStatusMsg && (
+                      <div className={`p-4 rounded-2xl text-xs font-medium border flex items-start gap-2.5 ${
+                        firebaseStatusMsg.type === 'success' ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-300' :
+                        firebaseStatusMsg.type === 'error' ? 'bg-rose-500/10 border-rose-500/30 text-rose-300' :
+                        'bg-slate-800/80 border-slate-700 text-slate-300'
+                      }`}>
+                        {firebaseStatusMsg.type === 'success' && <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />}
+                        {firebaseStatusMsg.type === 'error' && <AlertCircle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />}
+                        {firebaseStatusMsg.type === 'info' && <Flame className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />}
+                        <div className="flex-1">{firebaseStatusMsg.text}</div>
+                      </div>
+                    )}
+
+                    {/* Firebase Credentials Form */}
+                    <div className="bg-slate-950 border border-slate-800 rounded-2xl p-5 space-y-4">
+                      <div className="flex items-center justify-between border-b border-slate-850 pb-3">
+                        <h4 className="text-xs font-black text-white uppercase tracking-wider flex items-center gap-2">
+                          <Database className="w-4 h-4 text-emerald-400" />
+                          ตั้งค่า Firebase Web App Credentials
+                        </h4>
+                        <span className="text-[10px] text-slate-500 font-mono">Collection: portfolio / Doc: teacher_pa</span>
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                        <div className="space-y-1.5">
+                          <label className="text-xs font-bold text-slate-400 uppercase tracking-wide">API Key <span className="text-rose-400">*</span></label>
+                          <input 
+                            type="text"
+                            value={firebaseInputs.apiKey}
+                            onChange={(e) => setFirebaseInputs({ ...firebaseInputs, apiKey: e.target.value })}
+                            placeholder="AIzaSy..."
+                            className="w-full px-3.5 py-2.5 bg-slate-900 border border-slate-800 rounded-xl text-xs text-white font-mono focus:outline-none focus:border-emerald-500"
+                          />
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <label className="text-xs font-bold text-slate-400 uppercase tracking-wide">Project ID <span className="text-rose-400">*</span></label>
+                          <input 
+                            type="text"
+                            value={firebaseInputs.projectId}
+                            onChange={(e) => setFirebaseInputs({ ...firebaseInputs, projectId: e.target.value })}
+                            placeholder="my-portfolio-app"
+                            className="w-full px-3.5 py-2.5 bg-slate-900 border border-slate-800 rounded-xl text-xs text-white font-mono focus:outline-none focus:border-emerald-500"
+                          />
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <label className="text-xs font-bold text-slate-400 uppercase tracking-wide">Auth Domain</label>
+                          <input 
+                            type="text"
+                            value={firebaseInputs.authDomain}
+                            onChange={(e) => setFirebaseInputs({ ...firebaseInputs, authDomain: e.target.value })}
+                            placeholder="my-portfolio-app.firebaseapp.com"
+                            className="w-full px-3.5 py-2.5 bg-slate-900 border border-slate-800 rounded-xl text-xs text-white font-mono focus:outline-none focus:border-emerald-500"
+                          />
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <label className="text-xs font-bold text-slate-400 uppercase tracking-wide">Storage Bucket</label>
+                          <input 
+                            type="text"
+                            value={firebaseInputs.storageBucket}
+                            onChange={(e) => setFirebaseInputs({ ...firebaseInputs, storageBucket: e.target.value })}
+                            placeholder="my-portfolio-app.appspot.com"
+                            className="w-full px-3.5 py-2.5 bg-slate-900 border border-slate-800 rounded-xl text-xs text-white font-mono focus:outline-none focus:border-emerald-500"
+                          />
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <label className="text-xs font-bold text-slate-400 uppercase tracking-wide">Messaging Sender ID</label>
+                          <input 
+                            type="text"
+                            value={firebaseInputs.messagingSenderId}
+                            onChange={(e) => setFirebaseInputs({ ...firebaseInputs, messagingSenderId: e.target.value })}
+                            placeholder="1234567890"
+                            className="w-full px-3.5 py-2.5 bg-slate-900 border border-slate-800 rounded-xl text-xs text-white font-mono focus:outline-none focus:border-emerald-500"
+                          />
+                        </div>
+
+                        <div className="space-y-1.5">
+                          <label className="text-xs font-bold text-slate-400 uppercase tracking-wide">App ID</label>
+                          <input 
+                            type="text"
+                            value={firebaseInputs.appId}
+                            onChange={(e) => setFirebaseInputs({ ...firebaseInputs, appId: e.target.value })}
+                            placeholder="1:1234567890:web:abc123def456"
+                            className="w-full px-3.5 py-2.5 bg-slate-900 border border-slate-800 rounded-xl text-xs text-white font-mono focus:outline-none focus:border-emerald-500"
+                          />
+                        </div>
+                      </div>
+
+                      {/* Action buttons */}
+                      <div className="flex flex-wrap items-center justify-between gap-3 pt-3 border-t border-slate-850">
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            onClick={handleSaveFirebaseConfig}
+                            className="px-4 py-2.5 bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black rounded-xl text-xs transition-all active:scale-95 flex items-center gap-1.5 cursor-pointer"
+                          >
+                            <Save className="w-4 h-4" />
+                            บันทึกการตั้งค่า Firebase
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={handleTestFirebaseConnection}
+                            disabled={isTestingFirebase}
+                            className="px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-white font-bold rounded-xl text-xs transition-all active:scale-95 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                          >
+                            {isTestingFirebase ? (
+                              <span className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                            ) : (
+                              <Database className="w-4 h-4 text-emerald-400" />
+                            )}
+                            ทดสอบการเชื่อมต่อ
+                          </button>
+                        </div>
+
+                        {getFirebaseConfig() && (
+                          <button
+                            type="button"
+                            onClick={handleClearFirebaseConfig}
+                            className="px-3.5 py-2 bg-rose-500/10 hover:bg-rose-500/20 text-rose-400 font-bold rounded-xl text-xs transition-all active:scale-95 flex items-center gap-1.5"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            ลบการตั้งค่า
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* How-to Guide Card */}
+                    <div className="p-5 bg-slate-950/60 border border-slate-850 rounded-2xl space-y-3">
+                      <h4 className="text-xs font-black text-amber-400 uppercase tracking-wider flex items-center gap-2">
+                        <HelpCircle className="w-4 h-4" />
+                        วิธีรับคีย์ Firebase Configuration จาก Google Firebase Console
+                      </h4>
+                      <ol className="list-decimal list-inside space-y-1.5 text-xs text-slate-300 leading-relaxed">
+                        <li>ไปที่เว็บไซต์ <a href="https://console.firebase.google.com" target="_blank" rel="noreferrer" className="text-emerald-400 hover:underline inline-flex items-center gap-1 font-bold">Firebase Console <Link className="w-3 h-3" /></a> แล้วสร้างโปรเจกต์ใหม่</li>
+                        <li>สร้าง <strong className="text-white">Firestore Database</strong> และตั้งค่า Security Rules ให้เปิดอ่าน/เขียนได้</li>
+                        <li>ไปที่ <strong className="text-white">Project Settings</strong> -&gt; หัวข้อ <strong className="text-white">Your apps</strong> -&gt; เลือก <strong className="text-white">Web App (Icon &lt;/&gt;)</strong></li>
+                        <li>คัดลอกค่าในวัตถุ <code className="bg-slate-900 px-1.5 py-0.5 rounded text-amber-300 font-mono">firebaseConfig</code> มาวางลงในช่องด้านบนแล้วกด <strong className="text-emerald-400">บันทึกการตั้งค่า</strong></li>
+                      </ol>
+                    </div>
+                  </div>
+                )}
+
                 {/* 2.1 Tab PROFILE, EDUCATION, SOCIALS */}
                 {activeTab === 'profile' && (
                   <div className="space-y-6">
@@ -1547,26 +1807,48 @@ export default function AdminPanel({
                 {activeTab === 'gdrive' && (
                   <div className="space-y-6">
                     <div className="border-b border-slate-800 pb-4">
-                      <h3 className="text-base font-black text-white">ตั้งค่าการซิงค์ข้อมูล Google Drive Cloud Storage</h3>
-                      <p className="text-xs text-slate-400">เชื่อมต่อระบบเก็บข้อมูลกับบัญชี Google Drive ของท่านเพื่อความมั่นคงของเอกสาร ป้องกันข้อมูลสูญหาย และใช้งานร่วมกันข้ามอุปกรณ์</p>
+                      <div className="flex items-center gap-2">
+                        <Cloud className="w-5 h-5 text-emerald-400" />
+                        <h3 className="text-base font-black text-white">วิธีที่ 2: ระบบบันทึกของเซิร์ฟเวอร์ + Google Drive Sync</h3>
+                      </div>
+                      <p className="text-xs text-slate-400 mt-1">
+                        บันทึกข้อมูลถาวรผ่าน Express Server API โดยตรง (ไม่ต้องตั้งค่า Firebase) พร้อมระบบเชื่อมต่อ Google Drive
+                      </p>
+                    </div>
+
+                    {/* Server Database Info Card */}
+                    <div className="p-5 bg-slate-950 border border-emerald-500/30 rounded-3xl space-y-3">
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-2">
+                          <Database className="w-4 h-4 text-emerald-400" />
+                          <span className="text-xs font-extrabold text-white uppercase tracking-wider">ฐานข้อมูลเซิร์ฟเวอร์หลัก (Server Database)</span>
+                        </div>
+                        <span className="px-3 py-1 rounded-full text-[10px] font-mono font-bold bg-emerald-500/10 border border-emerald-500/20 text-emerald-400 flex items-center gap-1.5">
+                          <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
+                          ACTIVE (พร้อมใช้งานทันที)
+                        </span>
+                      </div>
+                      <p className="text-xs text-slate-300 leading-relaxed">
+                        เมื่อคุณครูกดปุ่ม <strong className="text-emerald-400 font-bold">"บันทึกข้อมูล"</strong> ที่มุมขวาบน ข้อมูลทั้งหมดจะถูกส่งไปบันทึกลงฐานข้อมูลเซิร์ฟเวอร์ (<code className="bg-slate-900 px-1.5 py-0.5 rounded text-emerald-300 font-mono">data/portfolio.json</code>) โดยอัตโนมัติ ทำให้ผู้เข้าชมเว็บไซต์ทุกคนมองเห็นข้อมูลล่าสุดหน้าเว็บได้ทันที <strong className="text-white">โดยไม่ต้องพึ่งพา LocalStorage หรือ Firebase</strong>
+                      </p>
                     </div>
 
                     {/* Google Drive credentials input */}
                     <div className="p-5 bg-slate-950 border border-slate-850 rounded-3xl space-y-4">
                       <div className="flex items-center justify-between">
-                        <span className="text-xs font-extrabold text-white uppercase tracking-wider">สถานะการทำงานปัจจุบัน</span>
+                        <span className="text-xs font-extrabold text-white uppercase tracking-wider">การซิงค์สำรองข้อมูลไปยัง Google Drive</span>
                         <span className={`px-3 py-1 rounded-full text-[10px] font-mono font-bold border ${
                           gdriveConnected 
                             ? 'bg-emerald-500/10 border-emerald-500/20 text-emerald-400' 
                             : 'bg-slate-900 border-slate-800 text-slate-400'
                         }`}>
-                          {gdriveConnected ? "CONNECTED" : "DISCONNECTED (LOCAL STORAGE)"}
+                          {gdriveConnected ? "DRIVE CONNECTED" : "DRIVE OPTIONAL"}
                         </span>
                       </div>
 
                       {gdriveConnected ? (
                         <div className="space-y-3 pt-2 text-xs">
-                          <p className="text-slate-350">ระบบทำการเชื่อมต่อบัญชีเก็บข้อมูล Google Drive ของท่านและทำงานในโหมด Cloud Storage อย่างมีประสิทธิผล</p>
+                          <p className="text-slate-350">ระบบทำการเชื่อมต่อบัญชีเก็บข้อมูล Google Drive ของท่านและทำการซิงค์ไฟล์สำรองแบบคลาวด์ร่วมกับระบบเซิร์ฟเวอร์เรียบร้อยแล้ว</p>
                           <button
                             type="button"
                             onClick={onDisconnectGDrive}
@@ -1578,17 +1860,17 @@ export default function AdminPanel({
                       ) : (
                         <div className="space-y-4 pt-2">
                           <p className="text-xs text-slate-400 leading-relaxed">
-                            ระบบกำลังจัดเก็บข้อมูลทั้งหมดลงในเว็บบราวเซอร์ของคุณโดยตรง (Local Storage) หากต้องการเก็บข้อมูลสำรองไว้ตลอดเวลา ป้องกันการโดนล้างแคช แนะนำให้เชื่อมต่อคลาวด์
+                            ต้องการสร้างไฟล์สำรองข้อมูลพอร์ตโฟลิโอเก็บไว้ใน Google Drive ของท่านเองด้วยหรือไม่? ป้อน Google OAuth Client ID ด้านล่างเพื่อเปิดใช้งานการซิงค์ 2 ทาง:
                           </p>
                           
                           <div className="space-y-1.5">
-                            <label className="text-[10px] font-bold text-slate-500 uppercase block">Google Client ID</label>
+                            <label className="text-[10px] font-bold text-slate-500 uppercase block">Google OAuth Client ID</label>
                             <input 
                               type="text"
                               placeholder="เช่น 1234567890-abcdefg.apps.googleusercontent.com"
                               value={clientIdInput}
                               onChange={(e) => setClientIdInput(e.target.value)}
-                              className="w-full px-3 py-2 bg-slate-900 border border-slate-800 rounded-lg text-xs text-white font-mono focus:outline-none"
+                              className="w-full px-3 py-2 bg-slate-900 border border-slate-800 rounded-lg text-xs text-white font-mono focus:outline-none focus:border-emerald-500"
                             />
                           </div>
 

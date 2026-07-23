@@ -16,6 +16,12 @@ import Awards from './components/Awards';
 import Contact from './components/Contact';
 import AdminPanel from './components/AdminPanel';
 import VisitorStats from './components/VisitorStats';
+import { 
+  isFirebaseConfigured, 
+  savePortfolioToFirestore, 
+  subscribePortfolioFromFirestore, 
+  loadPortfolioFromFirestore 
+} from './lib/firebase';
 
 // Google Drive Helper Functions
 import {
@@ -62,25 +68,55 @@ export default function App() {
 
   // 1. Initial Load and Auth Hash Parsing
   useEffect(() => {
-    // A. Fetch latest data from server first (real server database persistence)
+    let unsubFirestore: (() => void) | null = null;
+
+    // A. Real-time Firebase Firestore listener if configured
+    if (isFirebaseConfigured()) {
+      unsubFirestore = subscribePortfolioFromFirestore((firestoreData) => {
+        if (firestoreData && firestoreData.profile) {
+          setPortfolioData(firestoreData);
+          localStorage.setItem(PORTFOLIO_STORAGE_KEY, JSON.stringify(firestoreData));
+          console.log("Real-time portfolio synchronized from Firebase Cloud Firestore.");
+        }
+      });
+    }
+
+    // B. Fetch latest data from Firestore / Server backend
     const initData = async () => {
       let dataLoaded = false;
-      try {
-        const response = await fetch("/api/portfolio");
-        if (response.ok) {
-          const serverData = await response.json();
-          if (serverData && serverData.profile) {
-            setPortfolioData(serverData);
-            localStorage.setItem(PORTFOLIO_STORAGE_KEY, JSON.stringify(serverData));
+
+      if (isFirebaseConfigured()) {
+        try {
+          const fsData = await loadPortfolioFromFirestore();
+          if (fsData && fsData.profile) {
+            setPortfolioData(fsData);
+            localStorage.setItem(PORTFOLIO_STORAGE_KEY, JSON.stringify(fsData));
             dataLoaded = true;
-            console.log("Successfully loaded portfolio from server backend database.");
+            console.log("Loaded initial portfolio from Firebase Cloud Firestore.");
           }
+        } catch (err) {
+          console.error("Failed to load from Firestore initially:", err);
         }
-      } catch (err) {
-        console.error("Failed to fetch portfolio from server, using local fallback:", err);
       }
 
-      // Fallback to LocalStorage if server read fails or is empty
+      if (!dataLoaded) {
+        try {
+          const response = await fetch(`/api/portfolio?t=${Date.now()}`);
+          if (response.ok) {
+            const serverData = await response.json();
+            if (serverData && serverData.profile) {
+              setPortfolioData(serverData);
+              localStorage.setItem(PORTFOLIO_STORAGE_KEY, JSON.stringify(serverData));
+              dataLoaded = true;
+              console.log("Successfully loaded portfolio from server backend database.");
+            }
+          }
+        } catch (err) {
+          console.error("Failed to fetch portfolio from server, using local fallback:", err);
+        }
+      }
+
+      // Fallback to LocalStorage if both fail or empty
       if (!dataLoaded) {
         const localSaved = localStorage.getItem(PORTFOLIO_STORAGE_KEY);
         if (localSaved) {
@@ -95,19 +131,14 @@ export default function App() {
 
     initData();
 
-    // B. Check URL hash for Google Drive Implicit Flow Access Token redirect
+    // C. Check URL hash for Google Drive Access Token
     const token = extractAccessTokenFromHash();
     if (token) {
       setGdriveToken(token);
       setGdriveConnected(true);
-      
-      // Save in session state so a page refresh doesn't immediately log them out
       sessionStorage.setItem("gdrive_access_token", token);
-      
-      // Load or Create config on Google Drive
       synchroniseWithGoogleDrive(token);
     } else {
-      // Check session storage for token (handles page refresh during same session)
       const cachedToken = sessionStorage.getItem("gdrive_access_token");
       if (cachedToken) {
         setGdriveToken(cachedToken);
@@ -115,6 +146,10 @@ export default function App() {
         synchroniseWithGoogleDrive(cachedToken);
       }
     }
+
+    return () => {
+      if (unsubFirestore) unsubFirestore();
+    };
   }, []);
 
   // 2. Load/Create portfolio_data.json inside user's Google Drive
@@ -180,35 +215,64 @@ export default function App() {
   };
 
   // 5. Save changes from Admin Customiser
-  const handleSaveData = async (newData: PATeacherData) => {
-    setPortfolioData(newData);
-    setHasUnsavedChanges(true);
+  const handleSaveData = async (newData: PATeacherData): Promise<{ success: boolean; error?: string }> => {
+    let success = false;
+    let errorMsg = "";
 
-    // Save locally
-    localStorage.setItem(PORTFOLIO_STORAGE_KEY, JSON.stringify(newData));
+    // Save to Firebase Cloud Firestore if configured
+    if (isFirebaseConfigured()) {
+      const fsRes = await savePortfolioToFirestore(newData);
+      if (fsRes.success) {
+        success = true;
+        setPortfolioData(newData);
+        localStorage.setItem(PORTFOLIO_STORAGE_KEY, JSON.stringify(newData));
+        console.log("Portfolio saved successfully to Firebase Cloud Firestore.");
+      } else {
+        console.warn("Firestore save failed, falling back to server backend save:", fsRes.error);
+        errorMsg = fsRes.error || "Firebase save error";
+      }
+    }
 
     // Save to Server Backend
     try {
+      const authPassword = sessionStorage.getItem('admin_portfolio_password') || newData.adminPassword || "1234";
       const response = await fetch("/api/portfolio", {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          "x-admin-password": newData.adminPassword || "1234"
+          "x-admin-password": authPassword
         },
         body: JSON.stringify(newData)
       });
       if (response.ok) {
         console.log("Portfolio saved successfully to server database.");
+        
+        // Update local state & cache on successful save
+        setPortfolioData(newData);
+        localStorage.setItem(PORTFOLIO_STORAGE_KEY, JSON.stringify(newData));
+        
+        // Update verified session password to the new one if updated
+        if (newData.adminPassword) {
+          sessionStorage.setItem('admin_portfolio_password', newData.adminPassword);
+        }
+        success = true;
+        errorMsg = "";
       } else {
-        const errData = await response.json().catch(() => ({}));
-        console.error("Server database save failed:", errData.error || response.statusText);
+        if (!success) {
+          const errData = await response.json().catch(() => ({}));
+          errorMsg = errData.error || response.statusText;
+          console.error("Server database save failed:", errorMsg);
+        }
       }
-    } catch (err) {
-      console.error("Failed to save to server database:", err);
+    } catch (err: any) {
+      if (!success) {
+        errorMsg = err.message || "Network connection failed";
+        console.error("Failed to save to server database:", err);
+      }
     }
 
     // Save to Google Drive if connected and token is active
-    if (gdriveConnected && gdriveToken) {
+    if (success && gdriveConnected && gdriveToken) {
       setGdriveSyncing(true);
       try {
         await uploadPortfolioToDrive(gdriveToken, newData, gdriveFileId);
@@ -220,8 +284,10 @@ export default function App() {
         setGdriveSyncing(false);
       }
     } else {
-      setHasUnsavedChanges(false);
+      setHasUnsavedChanges(!success);
     }
+
+    return { success, error: errorMsg };
   };
 
   // 6. Reset portfolio config back to defaults
